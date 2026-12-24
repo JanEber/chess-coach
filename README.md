@@ -1,6 +1,6 @@
 # Chess Coach
 
-An installable web app: play a human-like bot (Maia), get feedback on each move (Stockfish), and see which mistakes repeat in your chess.com games. Written explanations come from Groq with your own API key, entered in the app. No key and no game data are part of this repository.
+An installable web app: play a human-like bot (Maia), get feedback on each move (Stockfish), and see which mistakes repeat in your chess.com games. Written explanations come from Groq or Google Gemini with your own API key, entered in the app. No key and no game data are part of this repository.
 
 ## Run
 

@@ -3,7 +3,7 @@ import { loadWeights, predict } from './maia.js';
 import { Engine } from './engine.js';
 import { judge, move, uciOf, phaseOf } from './coach.js';
 import * as store from './store.js';
-import { complete, getKey, setKey } from './groq.js';
+import { complete, PROVIDERS, getProvider, setProvider, getKey, setKey } from './ai.js';
 
 const $ = id => document.getElementById(id);
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
@@ -454,7 +454,7 @@ function report() {
     btn.id = 'advise';
     summary.unshift(card('Your feedback', btn, out));
   } else {
-    const out = el('p', report_ ? `${report_.text}\n\n(Written ${report_.date} about ${report_.chosen || 'your games'}.)` : 'Add your Groq key under Settings to get written feedback.');
+    const out = el('p', report_ ? `${report_.text}\n\n(Written ${report_.date} about ${report_.chosen || 'your games'}.)` : 'Add a Groq or Gemini key under Settings to get written feedback.');
     out.style.whiteSpace = 'pre-wrap';
     summary.unshift(card('Your feedback', out));
   }
@@ -490,8 +490,15 @@ $('file').onchange = async e => { const f = e.target.files[0]; if (f) { $('pgn')
 draw();
 $('download').onclick = download;
 $('user').value = pref('chess-coach-name') || '';
-$('key').value = getKey();
-$('savekey').onclick = () => { setKey($('key').value.trim()); $('keynote').textContent = getKey() ? 'Saved on this device.' : 'Key removed.'; };
+function showProvider() {
+  const p = PROVIDERS[getProvider()];
+  $('provider').value = getProvider(); $('key').value = getKey(); $('keylabel').textContent = p.name + ' key';
+  $('keylink').href = p.keyPage; $('keylink').textContent = p.keyPage.slice(8);
+  $('geminiterms').hidden = getProvider() !== 'gemini'; $('keynote').textContent = '';
+}
+$('provider').onchange = () => { setProvider($('provider').value); showProvider(); };
+$('savekey').onclick = () => { setKey(getProvider(), $('key').value.trim()); $('keynote').textContent = getKey() ? 'Saved on this device.' : 'Key removed.'; };
+showProvider();
 $('export').onclick = exportData;
 $('import').onchange = e => { const f = e.target.files[0]; if (f) importData(f); e.target.value = ''; };
 addEventListener('beforeinstallprompt', e => {

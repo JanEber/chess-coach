@@ -112,8 +112,10 @@ input { max-width:100%; }
 <section id="settings" hidden>
   <div class="card">
     <h2>Explanations</h2>
-    <p>Moves are judged and played on this device. Written explanations come from Groq: create a free key at <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a> and paste it here. It is stored only on this device and sent only to Groq, together with the positions to explain and your mistake statistics.</p>
-    <div class="row"><label>Groq key <input type="password" id="key" size="24" autocomplete="off"></label><button id="savekey">Save</button><span id="keynote" class="dim"></span></div>
+    <p>Moves are judged and played on this device. Written explanations come from the service you choose here: create a free key at <a id="keylink" target="_blank" rel="noopener"></a> and paste it below. It is stored only on this device and sent only to that service, together with the positions to explain and your mistake statistics.</p>
+    <p id="geminiterms" class="dim" hidden>Google's <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener">Gemini API terms</a> require you to be 18 or older, and allow only the paid tier for apps offered to users in the EEA, Switzerland or the UK.</p>
+    <div class="row"><label>Service <select id="provider"><option value="groq">Groq</option><option value="gemini">Gemini</option></select></label></div>
+    <div class="row"><label><span id="keylabel">Key</span> <input type="password" id="key" size="24" autocomplete="off"></label><button id="savekey">Save</button><span id="keynote" class="dim"></span></div>
   </div>
   <div class="card">
     <h2>Your analysis</h2>
