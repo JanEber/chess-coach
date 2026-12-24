@@ -1,0 +1,17 @@
+// Keeps a copy of the app so it starts offline. Raise VERSION when files change.
+const VERSION = 'chess-coach-1';
+const FILES = ['./', 'index.html', 'manifest.webmanifest', 'css/pieces.css', 'js/app.js', 'js/chess.js', 'js/coach.js', 'js/engine.js', 'js/maia.js', 'js/store.js', 'js/groq.js', 'engine/stockfish.js', 'engine/stockfish.wasm', 'maia/policy.json', 'icons/icon-192.png'];
+self.addEventListener('install', e => e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
+self.addEventListener('activate', e => e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('chess-coach-') && k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim())));
+// Only this app's own files are cached; requests to chess.com and Groq go straight to the network.
+self.addEventListener('fetch', e => {
+  const url = new URL(e.request.url);
+  if (e.request.method !== 'GET' || url.origin !== location.origin) return;
+  e.respondWith(caches.open(VERSION).then(async c => {
+    const hit = await c.match(e.request, { ignoreSearch: true });
+    if (hit) return hit;
+    const res = await fetch(e.request);
+    if (res.ok) c.put(e.request, res.clone());
+    return res;
+  }));
+});

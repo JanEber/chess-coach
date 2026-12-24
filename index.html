@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Chess Coach</title>
+<meta name="description" content="Play a human-like bot, get feedback on your moves and see which mistakes repeat.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#6a3aa8">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="css/pieces.css">
+<style>
+:root { color-scheme:light; --bg:#ffffff; --card:#ffffff; --ink:#1c2433; --dim:#6b7587; --line:#dde2ec; --accent:#6a3aa8; --soft:#eee6f8; --danger:#b3261e; --amber:#b86e00; --series:#6a3aa8; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; line-height:1.4; }
+main { max-width:900px; margin:0 auto; padding:0 16px 48px; }
+h1 { font-size:1.4rem; margin:0; padding:16px 0 8px; }
+h2 { font-size:1.15rem; margin:0 0 8px; }
+button, select, input, textarea { font:inherit; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:0; padding:7px 10px; }
+button { cursor:pointer; background:transparent; border-color:var(--accent); color:var(--accent); padding:8px 14px; }
+button:disabled { opacity:.45; cursor:not-allowed; }
+#new, #analyse, #download, #advise, #install, #savekey { background:var(--accent); color:#fff; }
+nav { display:flex; gap:4px; flex-wrap:wrap; align-items:center; border-bottom:1px solid var(--line); margin-bottom:16px; }
+nav button[data-tab] { border:0; border-bottom:3px solid transparent; color:var(--dim); padding:10px 16px; }
+nav button[data-tab].on { border-bottom-color:var(--accent); color:var(--accent); font-weight:600; }
+#install { margin-left:auto; padding:4px 10px; font-size:.85rem; }
+.row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
+.cols { display:flex; gap:16px; flex-wrap:wrap; align-items:flex-start; }
+#board { display:grid; grid-template-columns:repeat(8,1fr); width:min(100%,480px); aspect-ratio:1; border:1px solid var(--line); }
+.sq { position:relative; border:0; padding:0; aspect-ratio:1; }
+.sq piece { position:absolute; inset:2%; background-size:cover; pointer-events:none; }
+.sq.l { background:var(--soft); } .sq.d { background:#9a7cc8; }
+.sq.sel { background:#fff1d0; } .sq.last { box-shadow:inset 0 0 0 3px #e0482f; }
+.sq.to { box-shadow:inset 0 0 0 5px #1c243366; }
+.side { flex:1; min-width:260px; }
+.card { background:var(--card); border:1px solid var(--line); padding:12px 14px; margin-bottom:10px; }
+.dim { color:var(--dim); font-size:.92rem; }
+.blunder { border-left:4px solid var(--danger); } .mistake { border-left:4px solid var(--amber); } .inaccuracy { border-left:4px solid var(--accent); }
+.blunder h2 { color:var(--danger); } .mistake h2 { color:var(--amber); }
+table { border-collapse:collapse; width:100%; font-size:.92rem; margin-bottom:8px; }
+th { color:var(--dim); font-size:.8rem; }
+td, th { text-align:left; padding:6px 10px 6px 0; border-bottom:1px solid var(--line); }
+textarea { width:100%; min-height:90px; }
+input[type=checkbox] { accent-color:var(--accent); }
+#chart svg { display:block; width:100%; touch-action:none; cursor:crosshair; }
+#chart text { fill:var(--dim); font-size:12px; }
+a { color:var(--accent); }
+input { max-width:100%; }
+@media (max-width:520px) { main { padding:0 10px 48px; } nav button[data-tab] { padding:10px; } }
+[hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+<h1>Chess Coach</h1>
+<nav>
+  <button data-tab="play" class="on">Play</button>
+  <button data-tab="games">My games</button>
+  <button data-tab="spots">Weak spots</button>
+  <button data-tab="settings">Settings</button>
+  <button id="install" hidden>Install app</button>
+</nav>
+<div id="status" class="dim">Starting the engines…</div>
+
+<section id="play">
+  <div class="row">
+    <label>Bot <select id="elo"></select></label>
+    <label>You play <select id="colour"><option value="w">White</option><option value="b">Black</option></select></label>
+    <label>Promote to <select id="promo"><option value="q">Queen</option><option value="r">Rook</option><option value="b">Bishop</option><option value="n">Knight</option></select></label>
+    <button id="new">New game</button>
+    <button id="undo">Take back</button>
+  </div>
+  <div class="cols">
+    <div id="board"></div>
+    <div class="side">
+      <div id="warn" class="card" hidden></div>
+      <div id="feedback"></div>
+      <div id="moves" class="dim"></div>
+    </div>
+  </div>
+</section>
+
+<section id="games" hidden>
+  <div class="row"><label>chess.com username <input id="user" size="16"></label><button id="download">Get new games</button></div>
+  <p>Fetch your games from chess.com, or choose a PGN file, then tap Analyse. Only your own moves are checked. Many games take hours, especially on a phone: keep the app open, or stop and continue later (finished games are skipped).</p>
+  <div class="row">
+    <input type="file" id="file" accept=".pgn,text/plain">
+    <label>Your chess.com name <input id="name" size="14"></label>
+    <label>Newest <select id="count"><option value="all" selected>All</option><option value="20">20</option><option value="100">100</option><option value="500">500</option></select> games</label>
+  </div>
+  <textarea id="pgn" placeholder="…or paste PGN text here"></textarea>
+  <div class="row"><button id="analyse">Analyse</button><button id="stop" hidden>Stop</button><span id="progress" class="dim"></span></div>
+</section>
+
+<section id="spots" hidden>
+  <div id="rating" class="card" hidden>
+    <h2>Your rating over time</h2>
+    <div class="row">
+      <label>Games <select id="tc"></select></label>
+      <label>From <input type="date" id="from"></label>
+      <label>To <input type="date" id="to"></label>
+      <button data-months="3">Last 3 months</button><button data-months="12">Last year</button><button data-months="0">Everything</button>
+    </div>
+    <div id="chart"></div>
+    <div id="hover" class="dim">Drag across the chart to pick a period. Everything below follows your choice.</div>
+    <details><summary>Show as table</summary><div id="ratingtable"></div></details>
+  </div>
+  <div id="report"></div>
+</section>
+
+<section id="settings" hidden>
+  <div class="card">
+    <h2>Explanations</h2>
+    <p>Moves are judged and played on this device. Written explanations come from Groq: create a free key at <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a> and paste it here. It is stored only on this device and sent only to Groq, together with the positions to explain and your mistake statistics.</p>
+    <div class="row"><label>Groq key <input type="password" id="key" size="24" autocomplete="off"></label><button id="savekey">Save</button><span id="keynote" class="dim"></span></div>
+  </div>
+  <div class="card">
+    <h2>Your analysis</h2>
+    <p>Each device keeps its own copy. Import an analysis file here, or export one to move it to another device.</p>
+    <div class="row"><label>Import <input type="file" id="import" accept=".json,application/json"></label><button id="export">Export</button></div>
+    <div id="datanote" class="dim"></div>
+  </div>
+  <p class="dim">Engines: Stockfish (GPL-3.0) and Maia (GPL-3.0). <a href="https://github.com/JanEber/chess-coach" target="_blank" rel="noopener">Source code and licences</a>.</p>
+</section>
+</main>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
