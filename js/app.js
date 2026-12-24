@@ -208,6 +208,27 @@ function practise(m) {
   draw();
 }
 
+// ---------- time controls ----------
+const KINDS = ['rapid', 'blitz', 'bullet', 'daily'];           // fixed order, so each keeps its colour
+const KIND_COLOUR = { rapid: '#6a3aa8', blitz: '#1baf7a', bullet: '#eb6834', daily: '#2a78d6' };
+function kindOf(pgn) {
+  const control = header(pgn, 'TimeControl');
+  if (control.includes('/')) return 'daily';
+  const [secs, inc = 0] = control.split('+').map(Number), total = secs + 40 * inc;
+  return total < 180 ? 'bullet' : total < 600 ? 'blitz' : 'rapid';
+}
+const picked = id => [...$(id).querySelectorAll('input:checked')].map(i => i.value);
+function choices(id, labels, chosen, onchange) {
+  $(id).replaceChildren(...KINDS.map(k => {
+    const box = el('input'), label = el('label', '', 'check');
+    box.type = 'checkbox'; box.value = k; box.checked = chosen.includes(k); box.onchange = onchange;
+    const swatch = el('span', '', 'swatch'); swatch.style.background = KIND_COLOUR[k];
+    label.append(box, ...(id === 'show-kinds' ? [swatch] : []), labels(k));
+    return label;
+  }));
+}
+const savedKinds = key => { try { return JSON.parse(pref(key)); } catch { return null; } };
+
 // ---------- importing games ----------
 let stopping = false;
 const splitPgn = text => text.replace(/\r/g, '').split(/\n(?=\[Event )/).map(s => s.trim()).filter(s => s.startsWith('[') || s.startsWith('1.'));
@@ -230,10 +251,11 @@ async function analyseGames() {
     name = top[0][0].toLowerCase(); $('name').value = top[0][0];
   }
   pref('chess-coach-name', $('name').value);
+  if (!picked('analyse-kinds').length) return $('progress').textContent = 'Tick at least one kind of game to analyse.';
   const stamp = g => header(g, 'UTCDate') || header(g, 'Date');
-  const chosen = games.filter(g => [header(g, 'White'), header(g, 'Black')].some(v => v.toLowerCase() === name) && !header(g, 'Variant'))
+  const chosen = games.filter(g => [header(g, 'White'), header(g, 'Black')].some(v => v.toLowerCase() === name) && !header(g, 'Variant') && picked('analyse-kinds').includes(kindOf(g)))
     .sort((a, b) => (stamp(b) + header(b, 'UTCTime')).localeCompare(stamp(a) + header(a, 'UTCTime'))).slice(0, $('count').value === 'all' ? undefined : +$('count').value);
-  if (!chosen.length) return $('progress').textContent = 'No standard games by that name in this file.';
+  if (!chosen.length) return $('progress').textContent = `No standard ${picked('analyse-kinds').join(' or ')} games by that name in this file.`;
   // Set the bot and the advice to the player's own rating, taken from their newest game.
   const rating = +header(chosen[0], header(chosen[0], 'White').toLowerCase() === name ? 'WhiteElo' : 'BlackElo');
   if (rating) { pref('chess-coach-rating', rating); $('elo').value = Math.min(1900, Math.max(1100, Math.round(rating / 100) * 100)); pref('chess-coach-elo', $('elo').value); }
@@ -263,8 +285,7 @@ async function analyseOne(pgn, name, net, progress) {
   const opening = (header(pgn, 'ECOUrl').split('/').pop() || header(pgn, 'ECO')).replace(/-/g, ' ').replace(/ \d.*$/, '');
   const moves = g.history({ verbose: true });
   const fens = moves.length ? [moves[0].before, ...moves.map(m => m.after)] : [];
-  const [secs, inc = 0] = header(pgn, 'TimeControl').split('+').map(Number), total = secs + 40 * inc;
-  const tc = header(pgn, 'TimeControl').includes('/') ? 'daily' : total < 180 ? 'bullet' : total < 600 ? 'blitz' : 'rapid';
+  const tc = kindOf(pgn);
   const t = Date.parse((header(pgn, 'UTCDate') || header(pgn, 'Date')).replace(/\./g, '-') + 'T' + (header(pgn, 'UTCTime') || '12:00:00') + 'Z') / 1000 || 0;
   const rec = { source: 'chess.com', t, tc, rating: +header(pgn, colour === 'w' ? 'WhiteElo' : 'BlackElo') || null, date: header(pgn, 'Date'), colour, opening, result: result === '1/2-1/2' ? 'draw' : (result === '1-0') === (colour === 'w') ? 'win' : 'loss', mistakes: [], checked: 0 };
   for (let i = 0; i < moves.length; i++) {
@@ -297,15 +318,17 @@ async function download() {
     note.textContent = 'Looking up your games…';
     const base = `https://api.chess.com/pub/player/${user}/games/`;
     let months = (await (await chessCom(base + 'archives')).json()).archives.filter(u => u.startsWith('https://api.chess.com/pub/player/'));
-    // Months before the newest analysed game are already done.
-    const newest = Math.max(0, ...rated().map(g => g.t));
-    if (newest) { const from = day(newest).slice(0, 7).replace('-', '/'); months = months.filter(u => u.slice(-7) >= from); }
+    const kinds = picked('analyse-kinds');
+    if (!kinds.length) return note.textContent = 'Tick at least one kind of game to analyse.';
+    // Skip months already analysed for every ticked kind. A kind with nothing analysed yet needs the whole history.
+    const done = Math.min(...kinds.map(k => Math.max(0, ...rated().filter(g => g.tc === k).map(g => g.t))));
+    if (done) { const from = day(done).slice(0, 7).replace('-', '/'); months = months.filter(u => u.slice(-7) >= from); }
     const parts = [];
     for (let i = 0; i < months.length; i++) {
       note.textContent = `Downloading month ${i + 1} of ${months.length}…`;
       parts.push(await (await chessCom(months[i] + '/pgn')).text());
     }
-    const games = splitPgn(parts.join('\n\n')).filter(g => !records[gameId(g)]);
+    const games = splitPgn(parts.join('\n\n')).filter(g => !records[gameId(g)] && kinds.includes(kindOf(g)));
     $('pgn').value = games.join('\n\n'); $('name').value = user; pref('chess-coach-name', user);
     note.textContent = games.length ? `${games.length} new games downloaded. Tap Analyse.` : 'No new games since the last analysis.';
   } catch (e) { note.textContent = 'Could not download: ' + e.message; }
@@ -330,13 +353,14 @@ function fillFilters() {
   const games = rated();
   $('rating').hidden = !games.length;
   if (!games.length) return;
-  const classes = count(games.map(g => g.tc)), before = $('tc').value;
-  $('tc').replaceChildren(...classes.map(([k, n]) => new Option(`${k} (${n})`, k)));
-  if (classes.some(c => c[0] === before)) $('tc').value = before;
+  const n = Object.fromEntries(count(games.map(g => g.tc)));
+  let chosen = $('show-kinds').childElementCount ? picked('show-kinds') : savedKinds('chess-coach-show') || [count(games.map(g => g.tc))[0][0]];
+  choices('show-kinds', k => `${k} (${n[k] || 0})`, chosen, () => { pref('chess-coach-show', JSON.stringify(picked('show-kinds'))); setRange(0); report(); });
   if (!$('from').value) setRange(0);
 }
+const shown = () => rated().filter(g => picked('show-kinds').includes(g.tc));
 function setRange(months) {
-  const list = rated().filter(g => g.tc === $('tc').value).map(g => g.t).sort((a, b) => a - b);
+  const list = shown().map(g => g.t).sort((a, b) => a - b);
   if (!list.length) return;
   const last = list.at(-1);
   $('from').value = day(months ? Math.max(list[0], last - months * 30.44 * 86400) : list[0]);
@@ -344,12 +368,14 @@ function setRange(months) {
 }
 const inRange = g => day(g.t) >= $('from').value && day(g.t) <= $('to').value;
 function selection() {
-  const games = rated();
-  return games.length ? games.filter(g => g.tc === $('tc').value && inRange(g)) : Object.values(records);
+  return rated().length ? shown().filter(inRange) : Object.values(records);
 }
 function chart() {
-  const list = rated().filter(g => g.tc === $('tc').value).sort((a, b) => a.t - b.t);
+  const list = shown().sort((a, b) => a.t - b.t);
+  $('ratingtable').replaceChildren();
   if (!list.length) return $('chart').replaceChildren();
+  // One line per time control: each has its own rating.
+  const series = KINDS.map(k => [k, list.filter(g => g.tc === k)]).filter(([, games]) => games.length);
   const W = Math.max(320, $('chart').clientWidth || 900), H = 260, L = 44, R = 10, T = 10, B = 24;
   const t0 = list[0].t, t1 = Math.max(list.at(-1).t, t0 + 1);
   const lo = Math.floor(Math.min(...list.map(g => g.rating)) / 100) * 100, hi = Math.ceil((Math.max(...list.map(g => g.rating)) + 1) / 100) * 100;
@@ -361,24 +387,31 @@ function chart() {
   for (let v = lo; v <= hi; v += step) svg.append(node('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: 'var(--line)' }), node('text', { x: L - 6, y: y(v) + 4, 'text-anchor': 'end' }, v));
   const y0 = new Date(t0 * 1000).getUTCFullYear(), y1 = new Date(t1 * 1000).getUTCFullYear();
   for (let yr = y0 + 1; yr <= y1; yr += W < 500 && y1 - y0 > 5 ? 2 : 1) { const t = Date.UTC(yr, 0, 1) / 1000; svg.append(node('text', { x: x(t), y: H - 6, 'text-anchor': 'middle' }, yr)); }
-  const band = node('rect', { y: T, height: H - T - B, fill: 'var(--series)', 'fill-opacity': 0.14 });
+  const band = node('rect', { y: T, height: H - T - B, fill: 'var(--series)', 'fill-opacity': 0.1 });
   const place = (a, b) => { band.setAttribute('x', Math.min(a, b)); band.setAttribute('width', Math.max(2, Math.abs(b - a))); };
   const clamp = t => Math.min(t1, Math.max(t0, t));
   place(x(clamp(Date.parse($('from').value) / 1000 || t0)), x(clamp((Date.parse($('to').value) / 1000 || t1) + 86400)));
-  const path = list.map((g, i) => (i ? 'L' : 'M') + x(g.t).toFixed(1) + ' ' + y(g.rating).toFixed(1)).join('');
+  svg.append(band);
+  for (const [k, games] of series) {
+    const path = games.map((g, i) => (i ? 'L' : 'M') + x(g.t).toFixed(1) + ' ' + y(g.rating).toFixed(1)).join('');
+    svg.append(node('path', { d: path, fill: 'none', stroke: KIND_COLOUR[k], 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+  }
   const cross = node('line', { y1: T, y2: H - B, stroke: 'var(--dim)', visibility: 'hidden' });
-  const dot = node('circle', { r: 4, fill: 'var(--series)', stroke: 'var(--card)', 'stroke-width': 2, visibility: 'hidden' });
-  svg.append(band, node('path', { d: path, fill: 'none', stroke: 'var(--series)', 'stroke-width': 2, 'stroke-linejoin': 'round' }), cross, dot);
+  const dot = node('circle', { r: 4, stroke: 'var(--card)', 'stroke-width': 2, visibility: 'hidden' });
+  svg.append(cross, dot);
   const px = e => { const r = svg.getBoundingClientRect(); return Math.min(W - R, Math.max(L, (e.clientX - r.left) * W / r.width)); };
+  const py = e => { const r = svg.getBoundingClientRect(); return (e.clientY - r.top) * H / r.height; };
   const at = p => t0 + (p - L) / (W - L - R) * (t1 - t0);
   let from = null;
   svg.onpointerdown = e => { from = px(e); svg.setPointerCapture(e.pointerId); };
   svg.onpointermove = e => {
-    const p = px(e), t = at(p);
-    const g = list.reduce((a, b) => Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a);
-    for (const n of [cross]) { n.setAttribute('x1', x(g.t)); n.setAttribute('x2', x(g.t)); n.setAttribute('visibility', 'visible'); }
-    dot.setAttribute('cx', x(g.t)); dot.setAttribute('cy', y(g.rating)); dot.setAttribute('visibility', 'visible');
-    $('hover').textContent = `${day(g.t)}: rating ${g.rating} (${g.result})`;
+    const p = px(e), t = at(p), v = py(e);
+    // the nearest game of each line, then the line closest to the pointer
+    const g = series.map(([, games]) => games.reduce((a, b) => Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a))
+      .reduce((a, b) => Math.hypot(x(b.t) - p, y(b.rating) - v) < Math.hypot(x(a.t) - p, y(a.rating) - v) ? b : a);
+    cross.setAttribute('x1', x(g.t)); cross.setAttribute('x2', x(g.t)); cross.setAttribute('visibility', 'visible');
+    dot.setAttribute('cx', x(g.t)); dot.setAttribute('cy', y(g.rating)); dot.setAttribute('fill', KIND_COLOUR[g.tc]); dot.setAttribute('visibility', 'visible');
+    $('hover').textContent = `${day(g.t)}: ${g.tc} rating ${g.rating} (${g.result})`;
     if (from !== null) place(from, p);
   };
   svg.onpointerup = e => {
@@ -389,8 +422,8 @@ function chart() {
   };
   $('chart').replaceChildren(svg);
   const months = {};
-  for (const g of list) { const m = day(g.t).slice(0, 7); (months[m] ||= []).push(g.rating); }
-  $('ratingtable').replaceChildren(table(['Month', 'Games', 'Rating at end'], Object.entries(months).reverse().map(([m, r]) => [m, r.length, r.at(-1)])));
+  for (const g of list) { const m = months[day(g.t).slice(0, 7)] ||= { n: 0 }; m.n++; m[g.tc] = g.rating; }
+  $('ratingtable').replaceChildren(table(['Month', 'Games', ...series.map(([k]) => k)], Object.entries(months).reverse().map(([month, m]) => [month, m.n, ...series.map(([k]) => m[k] ?? '')])));
 }
 
 // ---------- feedback ----------
@@ -398,12 +431,14 @@ function feedbackPrompt(games, all, openings) {
   const imported = games.filter(g => g.source === 'chess.com').sort((a, b) => (a.t || 0) - (b.t || 0));
   const moves = list => list.reduce((s, g) => s + (g.checked || 0), 0);
   const rate = list => moves(list) ? +(100 * list.reduce((s, g) => s + g.mistakes.length, 0) / moves(list)).toFixed(1) : null;
+  const ratings = list => Object.fromEntries(KINDS.map(k => [k, list.filter(g => g.tc === k && g.rating)]).filter(([, l]) => l.length).map(([k, l]) => [k, { start: l[0].rating, end: l.at(-1).rating }]));
   const third = Math.ceil(imported.length / 3);
   const periods = third >= 5 ? [0, 1, 2].map(i => imported.slice(i * third, (i + 1) * third)).filter(p => p.length).map(p => ({
-    from: p[0].date, to: p.at(-1).date, games: p.length, ratingStart: p[0].rating, ratingEnd: p.at(-1).rating, mistakesPer100Moves: rate(p),
+    from: p[0].date, to: p.at(-1).date, games: p.length, ratingsByTimeControl: ratings(p), mistakesPer100Moves: rate(p),
     commonTypes: Object.fromEntries(count(p.flatMap(g => g.mistakes.flatMap(m => m.tags))).slice(0, 4)) })) : [];
   const stats = {
     games: games.length,
+    timeControls: Object.fromEntries(count(imported.map(g => g.tc))),
     results: Object.fromEntries(count(imported.map(g => g.result))),
     mistakesPer100Moves: rate(imported),
     mistakesPer100MovesAsWhite: rate(imported.filter(g => g.colour === 'w')),
@@ -428,6 +463,7 @@ Write at most 300 words of plain text, no markdown. Cover: the two or three habi
 function report() {
   fillFilters();
   if (rated().length) chart();
+  if (rated().length && !picked('show-kinds').length) return $('report').replaceChildren(el('p', 'Tick at least one kind of game above.'));
   const box = $('report'), games = selection(), all = games.flatMap(g => g.mistakes || []);
   if (!all.length) return box.replaceChildren(el('p', Object.keys(records).length ? 'No mistakes in this selection.' : 'Nothing yet. Play a game or analyse your chess.com games first.'));
   const openings = {};
@@ -443,7 +479,7 @@ function report() {
   if (rows.length) summary.push(card('Your most played openings', table(['Opening', 'Games', 'Lost', 'Mistakes per game'], rows.map(([k, o]) => [k, o.n, o.lost, (o.m / o.n).toFixed(1)]))));
   if (getKey()) {
     const out = el('p'); out.style.whiteSpace = 'pre-wrap';
-    const chosen = rated().length ? `${$('tc').value} games from ${$('from').value} to ${$('to').value}` : 'your games';
+    const chosen = rated().length ? `${picked('show-kinds').join(' and ')} games from ${$('from').value} to ${$('to').value}` : 'your games';
     const current = report_ && report_.chosen === chosen;
     if (report_) out.textContent = `${report_.text}\n\n(Written ${report_.date} about ${report_.chosen || 'your games'}.)`;
     const btn = button(current ? 'Update my feedback' : 'Write feedback for this selection', async () => {
@@ -479,7 +515,7 @@ for (let e = 1100; e <= 1900; e += 100) $('elo').append(new Option('Maia ' + e, 
 $('elo').value = pref('chess-coach-elo') || 1300;
 $('name').value = pref('chess-coach-name') || '';
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => show(b.dataset.tab));
-$('tc').onchange = () => { setRange(0); report(); };
+choices('analyse-kinds', k => k, savedKinds('chess-coach-analyse') || KINDS, () => pref('chess-coach-analyse', JSON.stringify(picked('analyse-kinds'))));
 $('from').onchange = report; $('to').onchange = report;
 document.querySelectorAll('[data-months]').forEach(b => b.onclick = () => { setRange(+b.dataset.months); report(); });
 $('new').onclick = newGame; $('colour').onchange = newGame; $('elo').onchange = newGame;

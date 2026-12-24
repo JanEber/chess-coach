@@ -48,6 +48,10 @@ input[type=checkbox] { accent-color:var(--accent); }
 a { color:var(--accent); }
 input { max-width:100%; }
 @media (max-width:520px) { main { padding:0 10px 48px; } nav button[data-tab] { padding:10px; } }
+.kinds { display:flex; gap:4px 14px; flex-wrap:wrap; }
+.check { display:inline-flex; gap:6px; align-items:center; padding:6px 0; }
+.check input { width:18px; height:18px; margin:0; }
+.swatch { width:12px; height:4px; }
 [hidden] { display:none !important; }
 </style>
 </head>
@@ -89,6 +93,7 @@ input { max-width:100%; }
     <label>Your chess.com name <input id="name" size="14"></label>
     <label>Newest <select id="count"><option value="all" selected>All</option><option value="20">20</option><option value="100">100</option><option value="500">500</option></select> games</label>
   </div>
+  <div class="row"><span>Analyse</span> <span id="analyse-kinds" class="kinds"></span></div>
   <textarea id="pgn" placeholder="…or paste PGN text here"></textarea>
   <div class="row"><button id="analyse">Analyse</button><button id="stop" hidden>Stop</button><span id="progress" class="dim"></span></div>
 </section>
@@ -97,7 +102,9 @@ input { max-width:100%; }
   <div id="rating" class="card" hidden>
     <h2>Your rating over time</h2>
     <div class="row">
-      <label>Games <select id="tc"></select></label>
+      <span>Show</span> <span id="show-kinds" class="kinds"></span>
+    </div>
+    <div class="row">
       <label>From <input type="date" id="from"></label>
       <label>To <input type="date" id="to"></label>
       <button data-months="3">Last 3 months</button><button data-months="12">Last year</button><button data-months="0">Everything</button>
