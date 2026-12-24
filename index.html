@@ -10,8 +10,21 @@
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="stylesheet" href="css/pieces.css">
+<script>
+// Set before the page is drawn, so a dark page never flashes white.
+const system = matchMedia('(prefers-color-scheme: dark)');
+window.applyTheme = () => {
+  let choice = 'auto';
+  try { choice = localStorage.getItem('chess-coach-theme') || 'auto'; } catch { }
+  const dark = choice === 'dark' || (choice === 'auto' && system.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.querySelector('meta[name=theme-color]').content = dark ? '#14161c' : '#6a3aa8';
+};
+applyTheme(); system.addEventListener('change', applyTheme);
+</script>
 <style>
-:root { color-scheme:light; --bg:#ffffff; --card:#ffffff; --ink:#1c2433; --dim:#6b7587; --line:#dde2ec; --accent:#6a3aa8; --soft:#eee6f8; --danger:#b3261e; --amber:#b86e00; --series:#6a3aa8; }
+:root { color-scheme:light; --bg:#ffffff; --card:#ffffff; --ink:#1c2433; --dim:#6b7587; --line:#dde2ec; --accent:#6a3aa8; --danger:#b3261e; --amber:#b86e00; --series:#6a3aa8; --fill:#6a3aa8; --rapid:#6a3aa8; --blitz:#1baf7a; --bullet:#eb6834; --daily:#2a78d6; }
+:root[data-theme=dark] { color-scheme:dark; --bg:#14161c; --card:#14161c; --ink:#e6e8ee; --dim:#9aa3b5; --line:#2e3341; --accent:#b794f0; --danger:#ff8a80; --amber:#f0a93c; --series:#9a5fc9; --rapid:#9a5fc9; --blitz:#008300; --bullet:#e66767; --daily:#2aa7c9; }
 * { box-sizing:border-box; }
 body { margin:0; background:var(--bg); color:var(--ink); font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; line-height:1.4; }
 main { max-width:900px; margin:0 auto; padding:0 16px 48px; }
@@ -20,7 +33,7 @@ h2 { font-size:1.15rem; margin:0 0 8px; }
 button, select, input, textarea { font:inherit; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:0; padding:7px 10px; }
 button { cursor:pointer; background:transparent; border-color:var(--accent); color:var(--accent); padding:8px 14px; }
 button:disabled { opacity:.45; cursor:not-allowed; }
-#new, #analyse, #download, #advise, #install, #savekey { background:var(--accent); color:#fff; }
+#new, #analyse, #download, #advise, #install, #savekey { background:var(--fill); border-color:var(--fill); color:#fff; }
 nav { display:flex; gap:4px; flex-wrap:wrap; align-items:center; border-bottom:1px solid var(--line); margin-bottom:16px; }
 nav button[data-tab] { border:0; border-bottom:3px solid transparent; color:var(--dim); padding:10px 16px; }
 nav button[data-tab].on { border-bottom-color:var(--accent); color:var(--accent); font-weight:600; }
@@ -30,9 +43,10 @@ nav button[data-tab].on { border-bottom-color:var(--accent); color:var(--accent)
 #board { display:grid; grid-template-columns:repeat(8,1fr); width:min(100%,480px); aspect-ratio:1; border:1px solid var(--line); }
 .sq { position:relative; border:0; padding:0; aspect-ratio:1; }
 .sq piece { position:absolute; inset:2%; background-size:cover; pointer-events:none; }
-.sq.l { background:var(--soft); } .sq.d { background:#9a7cc8; }
+.sq.l { background:#eee6f8; } .sq.d { background:#9a7cc8; }
 .sq.sel { background:#fff1d0; } .sq.last { box-shadow:inset 0 0 0 3px #e0482f; }
 .sq.to { box-shadow:inset 0 0 0 5px #1c243366; }
+.sq.sel, .sq piece { color-scheme:light; }
 .side { flex:1; min-width:260px; }
 .card { background:var(--card); border:1px solid var(--line); padding:12px 14px; margin-bottom:10px; }
 .dim { color:var(--dim); font-size:.92rem; }
@@ -87,13 +101,18 @@ input { max-width:100%; }
 
 <section id="games" hidden>
   <div class="row"><label>chess.com username <input id="user" size="16"></label><button id="download">Get new games</button></div>
-  <p>Fetch your games from chess.com, or choose a PGN file, then tap Analyse. Only your own moves are checked. Many games take hours, especially on a phone: keep the app open, or stop and continue later (finished games are skipped).</p>
+  <p>Fetch your games from chess.com, or choose a PGN file, then tap Analyse. Only your own moves are checked. Many games take hours, especially on a phone: keep the app open in front, or stop and continue later (finished games are skipped).</p>
   <div class="row">
     <input type="file" id="file" accept=".pgn,text/plain">
     <label>Your chess.com name <input id="name" size="14"></label>
     <label>Newest <select id="count"><option value="all" selected>All</option><option value="20">20</option><option value="100">100</option><option value="500">500</option></select> games</label>
   </div>
   <div class="row"><span>Analyse</span> <span id="analyse-kinds" class="kinds"></span></div>
+  <div class="row">
+    <label>Checking <select id="quality"><option value="100">Quick</option><option value="300">Standard (3× longer)</option><option value="1000">Deep (10× longer)</option></select></label>
+    <label>Games at once <select id="cores"></select></label>
+    <label class="check"><input type="checkbox" id="redo"> Also redo games checked more quickly before</label>
+  </div>
   <textarea id="pgn" placeholder="…or paste PGN text here"></textarea>
   <div class="row"><button id="analyse">Analyse</button><button id="stop" hidden>Stop</button><span id="progress" class="dim"></span></div>
 </section>
@@ -117,6 +136,10 @@ input { max-width:100%; }
 </section>
 
 <section id="settings" hidden>
+  <div class="card">
+    <h2>Appearance</h2>
+    <div class="row"><label>Theme <select id="theme"><option value="auto">Same as device</option><option value="light">Light</option><option value="dark">Dark</option></select></label></div>
+  </div>
   <div class="card">
     <h2>Explanations</h2>
     <p>Moves are judged and played on this device. Written explanations come from the service you choose here: create a free key at <a id="keylink" target="_blank" rel="noopener"></a> and paste it below. It is stored only on this device and sent only to that service, together with the positions to explain and your mistake statistics.</p>

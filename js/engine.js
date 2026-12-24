@@ -1,19 +1,14 @@
-// Stockfish in a Web Worker: the WebAssembly build, or the slower asm.js build if WebAssembly is blocked.
+// Stockfish (WebAssembly) in its own Web Worker.
 export class Engine {
-  async start() {
-    for (const [url, name] of [['engine/stockfish.js', 'Stockfish 19'], ['engine/stockfish-asm.js', 'Stockfish 19 (slow mode)']]) {
-      try { await this.boot(url); this.name = name; return name; } catch (e) { this.worker?.terminate(); }
-    }
-    throw new Error('Stockfish could not start here');
-  }
-  boot(url) {
+  start() {
     return new Promise((resolve, reject) => {
-      const w = this.worker = new Worker(url);
-      const timer = setTimeout(() => reject(new Error('timeout')), 20000);
-      w.onerror = e => { clearTimeout(timer); reject(e); };
+      const w = this.worker = new Worker(new URL('../engine/stockfish.js', import.meta.url));
+      const fail = message => { clearTimeout(timer); w.terminate(); reject(new Error(message)); };
+      const timer = setTimeout(() => fail('Stockfish did not start'), 60000);
+      w.onerror = () => fail('Stockfish could not start here');
       w.onmessage = e => {
         if (e.data === 'uciok') w.postMessage('isready');
-        if (e.data === 'readyok') { clearTimeout(timer); resolve(); }
+        if (e.data === 'readyok') { clearTimeout(timer); this.name = 'Stockfish 19'; resolve(this); }
       };
       w.postMessage('uci');
     });

@@ -11,6 +11,6 @@ It is plain static files. Serve the folder over HTTP, for example `python3 -m ht
 This project is released under the GNU GPL v3 (see `LICENSE`). It includes:
 
 - [Stockfish](https://github.com/official-stockfish/Stockfish), compiled by [stockfish.js](https://github.com/nmrugg/stockfish.js) (GPL-3.0). `engine/`
-- [Maia](https://github.com/CSSLab/maia-chess) network weights (GPL-3.0), base64 encoded. `maia/`
+- [Maia](https://github.com/CSSLab/maia-chess) network weights (GPL-3.0), `maia/`
 - [chess.js](https://github.com/jhlywa/chess.js) (BSD-2-Clause). `js/chess.js`
 - cburnett chess pieces by Colin M.L. Burnett, as shipped in [chessground](https://github.com/lichess-org/chessground) (GPL). `css/pieces.css`

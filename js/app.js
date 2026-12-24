@@ -1,7 +1,8 @@
 import { Chess } from './chess.js';
-import { loadWeights, predict } from './maia.js';
-import { Engine } from './engine.js';
-import { judge, move, uciOf, phaseOf } from './coach.js';
+import { move, uciOf } from './coach.js';
+import { toMistake } from './analyse.js';
+import { header, splitPgn, gameId, kindOf } from './pgn.js';
+import { Brain } from './pool.js';
 import * as store from './store.js';
 import { complete, PROVIDERS, getProvider, setProvider, getKey, setKey } from './ai.js';
 
@@ -10,34 +11,31 @@ const el = (tag, text, cls) => { const e = document.createElement(tag); if (text
 const button = (text, onclick) => { const b = el('button', text); b.onclick = onclick; return b; };
 const PIECES = { k: 'king', q: 'queen', r: 'rook', b: 'bishop', n: 'knight', p: 'pawn' };
 const key = fen => fen.split(' ').slice(0, 4).join(' ');
-const hash = s => { let h = 5381; for (const c of s) h = (h * 33 ^ c.charCodeAt(0)) >>> 0; return h.toString(36); };
 const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { return null; } };
 
-const engine = new Engine();
-const nets = {};
-let map;
+const live = new Brain();      // judges your moves and plays the bot
+const LIVE_MS = 800;
+let engineName = 'Stockfish';
 let records = {};            // analysed games by id: {source, date, opening, result, mistakes:[...]}
 let game = new Chess(), history = [game.fen()], me = 'w', selected = null, busy = true, turnId = 0, record, practice = null;
 
 // ---------- storage ----------
-// Games are stored in groups of 50, so saving one game does not rewrite the whole history.
-let chunks = {};              // group name -> {games: {id: record}}
+// Each game is its own entry, so saving one does not rewrite the whole history.
 let report_ = null;           // the last written feedback: {text, chosen, date}
 async function loadRecords() {
   try {
-    chunks = await store.get('chunks') || {};
+    // Move games saved by the first version, which kept them in groups.
+    const old = await store.get('chunks');
+    if (old) { await store.putGames(Object.values(old).flatMap(c => Object.entries(c.games))); await store.remove('chunks'); }
+    records = await store.allGames();
     report_ = await store.get('report') || null;
   } catch (e) { $('status').textContent = 'Could not read saved games: ' + e.message; }
-  for (const c of Object.values(chunks)) Object.assign(records, c.games);
 }
-function put(id, data) {
-  records[id] = data;
-  let name = Object.keys(chunks).find(n => chunks[n].games[id]) || Object.keys(chunks).find(n => Object.keys(chunks[n].games).length < 50);
-  if (!name) { name = 'c' + Date.now().toString(36) + Object.keys(chunks).length; chunks[name] = { games: {} }; }
-  chunks[name].games[id] = data;
-}
-const persist = () => store.set('chunks', chunks).catch(e => { $('status').textContent = 'Could not save on this device: ' + e.message; });
-async function save(id, data) { put(id, data); await persist(); }
+const saveAll = entries => {
+  for (const [id, g] of entries) records[id] = g;
+  return store.putGames(entries).catch(e => { $('status').textContent = 'Could not save on this device: ' + e.message; });
+};
+const save = (id, data) => saveAll([[id, data]]);
 async function saveReport(r) {
   report_ = r;
   await store.set('report', r).catch(e => console.warn(e));
@@ -58,8 +56,7 @@ async function importData(file) {
     const list = Object.entries(data.games || {}).filter(([, g]) => g && Array.isArray(g.mistakes));
     if (!list.length) throw new Error('there are no analysed games in this file');
     note.textContent = 'Importing…';
-    for (const [id, g] of list) put(id, g);
-    await persist();
+    await saveAll(list);
     if (data.report?.text) await saveReport(data.report);
     const newest = list.map(([, g]) => g).filter(g => g.rating && g.t).sort((a, b) => b.t - a.t)[0];
     if (newest) { pref('chess-coach-rating', newest.rating); $('elo').value = Math.min(1900, Math.max(1100, Math.round(newest.rating / 100) * 100)); pref('chess-coach-elo', $('elo').value); }
@@ -71,9 +68,6 @@ async function importData(file) {
 const allMistakes = () => Object.values(records).flatMap(r => r.mistakes || []);
 
 // ---------- engines ----------
-async function netFor(elo) {
-  return nets[elo] ||= fetch(`maia/maia-${elo}.txt`).then(r => r.text()).then(t => loadWeights(Uint8Array.from(atob(t), c => c.charCodeAt(0))));
-}
 const coachElo = () => Math.min(1900, +$('elo').value + 200);
 
 // ---------- board ----------
@@ -117,8 +111,7 @@ async function userMove(uci) {
   busy = true; draw(); $('warn').hidden = true;
   $('feedback').replaceChildren(el('div', 'Checking your move…', 'card dim'));
   try {
-    const net = await netFor(coachElo());
-    const res = await judge({ engine, net, map, history: before, uci, elo: coachElo() });
+    const res = await live.call('judge', { history: before, uci, elo: coachElo(), movetime: LIVE_MS });
     if (id !== turnId) return;
     showFeedback(res);
     if (practice) { busy = false; return; }
@@ -134,7 +127,7 @@ async function userMove(uci) {
 async function botMove(id) {
   if (game.isGameOver()) { busy = false; $('status').textContent = 'Game over: ' + (game.isCheckmate() ? (game.turn() === me ? 'you were mated.' : 'you won!') : 'draw.'); return; }
   busy = true;
-  const moves = predict(await netFor(+$('elo').value), map, history);
+  const moves = await live.call('predict', { elo: +$('elo').value, history });
   if (id !== turnId) return;
   // Sample like a human would, ignoring the very unlikely moves.
   const pool = moves.filter(m => m.p >= moves[0].p * 0.1);
@@ -144,8 +137,6 @@ async function botMove(id) {
   busy = false; draw(); warnIfSeen();
   if (game.isGameOver()) botMove(id);
 }
-
-const toMistake = r => ({ winning: r.winning, fen: r.fen, san: r.san, label: r.label, loss: +r.loss.toFixed(3), phase: r.phase, tags: r.tags, best: r.suggest.san, punish: r.punish.join(' '), line: r.suggest.line.join(' ') });
 
 function showFeedback(r) {
   const box = $('feedback');
@@ -190,7 +181,7 @@ async function newGame() {
   game = new Chess(); history = [game.fen()]; me = $('colour').value; selected = null; practice = null;
   record = { id: 'bot-' + Date.now().toString(36), source: 'bot', date: new Date().toISOString().slice(0, 10), opening: '', mistakes: [] };
   pref('chess-coach-elo', $('elo').value);
-  $('feedback').replaceChildren(); $('status').textContent = `${engine.name} is judging. You play ${me === 'w' ? 'White' : 'Black'} against Maia ${$('elo').value}.`;
+  $('feedback').replaceChildren(); $('status').textContent = `${engineName} is judging. You play ${me === 'w' ? 'White' : 'Black'} against Maia ${$('elo').value}.`;
   busy = false; draw(); warnIfSeen();
   if (me === 'b') await botMove(id);
 }
@@ -210,13 +201,7 @@ function practise(m) {
 
 // ---------- time controls ----------
 const KINDS = ['rapid', 'blitz', 'bullet', 'daily'];           // fixed order, so each keeps its colour
-const KIND_COLOUR = { rapid: '#6a3aa8', blitz: '#1baf7a', bullet: '#eb6834', daily: '#2a78d6' };
-function kindOf(pgn) {
-  const control = header(pgn, 'TimeControl');
-  if (control.includes('/')) return 'daily';
-  const [secs, inc = 0] = control.split('+').map(Number), total = secs + 40 * inc;
-  return total < 180 ? 'bullet' : total < 600 ? 'blitz' : 'rapid';
-}
+const KIND_COLOUR = { rapid: 'var(--rapid)', blitz: 'var(--blitz)', bullet: 'var(--bullet)', daily: 'var(--daily)' };
 const picked = id => [...$(id).querySelectorAll('input:checked')].map(i => i.value);
 function choices(id, labels, chosen, onchange) {
   $(id).replaceChildren(...KINDS.map(k => {
@@ -230,18 +215,15 @@ function choices(id, labels, chosen, onchange) {
 const savedKinds = key => { try { return JSON.parse(pref(key)); } catch { return null; } };
 
 // ---------- importing games ----------
-let stopping = false;
-const splitPgn = text => text.replace(/\r/g, '').split(/\n(?=\[Event )/).map(s => s.trim()).filter(s => s.startsWith('[') || s.startsWith('1.'));
-const header = (pgn, k) => pgn.match(new RegExp(`\\[${k} "([^"]*)"\\]`))?.[1] || '';
-
-function gameId(pgn) {
-  const link = header(pgn, 'Link');
-  return 'g-' + (link ? link.split('/').slice(-2).join('-') : hash(pgn));
-}
+let stopping = false, workers = [], loaded = '';
+const movetime = () => +$('quality').value;
+// A game needs work if it is new, or if asked to redo it and it was checked for less time than chosen now.
+const needs = id => !records[id] || ($('redo').checked && (records[id].ms || 100) < movetime() && records[id].source === 'chess.com');
+const timeLeft = s => s < 90 ? 'about a minute' : s < 5400 ? `about ${Math.round(s / 60)} minutes` : `about ${(s / 3600).toFixed(1)} hours`;
 
 async function analyseGames() {
-  const games = splitPgn($('pgn').value);
-  if (!games.length) return $('progress').textContent = 'No games found. Choose a PGN file or paste PGN text.';
+  const games = splitPgn($('pgn').value.trim() || loaded);
+  if (!games.length) return $('progress').textContent = 'No games found. Get new games, choose a PGN file or paste PGN text.';
   let name = $('name').value.trim().toLowerCase();
   if (!name) {
     const n = {};
@@ -255,53 +237,48 @@ async function analyseGames() {
   const stamp = g => header(g, 'UTCDate') || header(g, 'Date');
   const chosen = games.filter(g => [header(g, 'White'), header(g, 'Black')].some(v => v.toLowerCase() === name) && !header(g, 'Variant') && picked('analyse-kinds').includes(kindOf(g)))
     .sort((a, b) => (stamp(b) + header(b, 'UTCTime')).localeCompare(stamp(a) + header(a, 'UTCTime'))).slice(0, $('count').value === 'all' ? undefined : +$('count').value);
-  if (!chosen.length) return $('progress').textContent = `No standard ${picked('analyse-kinds').join(' or ')} games by that name in this file.`;
+  if (!chosen.length) return $('progress').textContent = `No standard ${picked('analyse-kinds').join(' or ')} games by that name.`;
   // Set the bot and the advice to the player's own rating, taken from their newest game.
   const rating = +header(chosen[0], header(chosen[0], 'White').toLowerCase() === name ? 'WhiteElo' : 'BlackElo');
   if (rating) { pref('chess-coach-rating', rating); $('elo').value = Math.min(1900, Math.max(1100, Math.round(rating / 100) * 100)); pref('chess-coach-elo', $('elo').value); }
+  const queue = chosen.filter(g => needs(gameId(g))), total = queue.length, skipped = chosen.length - total;
+  if (!total) return $('progress').textContent = 'These games are already analysed.';
   $('analyse').disabled = true; $('stop').hidden = false; stopping = false;
-  let done = 0, failed = 0;
+  const lanes = Math.min(+$('cores').value, total), job = { name, elo: coachElo(), movetime: movetime() };
+  let done = 0, failed = 0, problem = '', lock = null;
+  const started = Date.now();
+  const progress = () => {
+    const left = done ? `, ${timeLeft((Date.now() - started) / 1000 / done * (total - done))} left` : '';
+    $('progress').textContent = `${done} of ${total} games analysed, ${lanes} at once${left}`;
+  };
+  progress();
+  // Keep the screen on: a phone that sleeps stops the analysis.
+  const keepAwake = () => document.visibilityState === 'visible' && navigator.wakeLock?.request('screen').then(l => { lock = l; }).catch(() => {});
+  keepAwake(); document.addEventListener('visibilitychange', keepAwake);
   try {
-    const net = await netFor(coachElo());
-    for (const pgn of chosen) {
-      if (stopping) break;
-      const id = gameId(pgn);
-      if (!records[id]) {
-        try { const rec = await analyseOne(pgn, name, net, t => $('progress').textContent = `Game ${done + 1} of ${chosen.length}: ${t}`); if (rec) await save(id, rec); else break; }
-        catch (e) { console.warn(e); failed++; }
+    workers = Array.from({ length: lanes }, () => new Brain());
+    await Promise.all(workers.map(async brain => {
+      try { await brain.call('start', { elo: job.elo }); } catch (e) { problem = e.message; return; }
+      while (queue.length && !stopping) {
+        const pgn = queue.shift();
+        try { await save(gameId(pgn), await brain.call('analyse', { pgn, ...job })); done++; }
+        catch (e) {
+          if (stopping || brain.dead) { queue.unshift(pgn); problem = e.message; return; }
+          console.warn(e); failed++;
+        }
+        progress();
       }
-      done++;
-    }
-  } finally { $('analyse').disabled = false; $('stop').hidden = true; }
-  $('progress').textContent = `Done: ${done - failed} games analysed` + (failed ? `, ${failed} could not be read` : '') + '. See Weak spots.';
-  if (done - failed > 0 && allMistakes().length) { show('spots'); $('advise')?.click(); }
-}
-async function analyseOne(pgn, name, net, progress) {
-  const g = new Chess(); g.loadPgn(pgn);
-  const clocks = {};
-  for (const c of g.getComments()) { const m = c.comment.match(/%clk (\d+):(\d+):([\d.]+)/); if (m) clocks[c.fen] = +m[1] * 3600 + +m[2] * 60 + +m[3]; }
-  const colour = header(pgn, 'White').toLowerCase() === name ? 'w' : 'b';
-  const result = header(pgn, 'Result'), base = parseInt(header(pgn, 'TimeControl'));
-  const opening = (header(pgn, 'ECOUrl').split('/').pop() || header(pgn, 'ECO')).replace(/-/g, ' ').replace(/ \d.*$/, '');
-  const moves = g.history({ verbose: true });
-  const fens = moves.length ? [moves[0].before, ...moves.map(m => m.after)] : [];
-  const tc = kindOf(pgn);
-  const t = Date.parse((header(pgn, 'UTCDate') || header(pgn, 'Date')).replace(/\./g, '-') + 'T' + (header(pgn, 'UTCTime') || '12:00:00') + 'Z') / 1000 || 0;
-  const rec = { source: 'chess.com', t, tc, rating: +header(pgn, colour === 'w' ? 'WhiteElo' : 'BlackElo') || null, date: header(pgn, 'Date'), colour, opening, result: result === '1/2-1/2' ? 'draw' : (result === '1-0') === (colour === 'w') ? 'win' : 'loss', mistakes: [], checked: 0 };
-  for (let i = 0; i < moves.length; i++) {
-    if (moves[i].color !== colour) continue;
-    if (stopping) return null;
-    progress(`move ${(i >> 1) + 1} of ${(moves.length + 1) >> 1}`);
-    const r = await judge({ engine, net, map, history: fens.slice(0, i + 1), uci: uciOf(moves[i]), elo: coachElo(), movetime: 100 });
-    if (!r) continue;
-    rec.checked++;
-    if (r.label && r.label !== 'inaccuracy') {
-      const m = toMistake(r), clock = clocks[moves[i].after];
-      m.lowClock = clock !== undefined && base > 0 && clock < Math.max(10, base * 0.1);
-      rec.mistakes.push(m);
-    }
+    }));
+  } finally {
+    workers.forEach(w => w.close()); workers = [];
+    document.removeEventListener('visibilitychange', keepAwake); lock?.release();
+    $('analyse').disabled = false; $('stop').hidden = true;
   }
-  return rec;
+  const unfinished = total - done - failed;
+  $('progress').textContent = `${stopping ? 'Stopped' : 'Done'}: ${done} games analysed` + (skipped ? `, ${skipped} already were` : '') + (failed ? `, ${failed} could not be read` : '') +
+    (unfinished && !stopping ? `. ${unfinished} were not finished (${problem}); try fewer games at once` : '') + '. See Weak spots.';
+  navigator.storage?.persist?.();
+  if (!stopping && done && allMistakes().length) { show('spots'); $('advise')?.click(); }
 }
 
 // ---------- download from chess.com ----------
@@ -322,15 +299,15 @@ async function download() {
     if (!kinds.length) return note.textContent = 'Tick at least one kind of game to analyse.';
     // Skip months already analysed for every ticked kind. A kind with nothing analysed yet needs the whole history.
     const done = Math.min(...kinds.map(k => Math.max(0, ...rated().filter(g => g.tc === k).map(g => g.t))));
-    if (done) { const from = day(done).slice(0, 7).replace('-', '/'); months = months.filter(u => u.slice(-7) >= from); }
+    if (done && !$('redo').checked) { const from = day(done).slice(0, 7).replace('-', '/'); months = months.filter(u => u.slice(-7) >= from); }
     const parts = [];
     for (let i = 0; i < months.length; i++) {
       note.textContent = `Downloading month ${i + 1} of ${months.length}…`;
       parts.push(await (await chessCom(months[i] + '/pgn')).text());
     }
-    const games = splitPgn(parts.join('\n\n')).filter(g => !records[gameId(g)] && kinds.includes(kindOf(g)));
-    $('pgn').value = games.join('\n\n'); $('name').value = user; pref('chess-coach-name', user);
-    note.textContent = games.length ? `${games.length} new games downloaded. Tap Analyse.` : 'No new games since the last analysis.';
+    const games = splitPgn(parts.join('\n\n')).filter(g => needs(gameId(g)) && kinds.includes(kindOf(g)));
+    loaded = games.join('\n\n'); $('pgn').value = ''; $('name').value = user; pref('chess-coach-name', user);
+    note.textContent = games.length ? `${games.length} games downloaded. Tap Analyse.` : 'No games left to analyse.';
   } catch (e) { note.textContent = 'Could not download: ' + e.message; }
   finally { $('download').disabled = false; }
 }
@@ -386,7 +363,7 @@ function chart() {
   const step = (hi - lo) > 600 ? 200 : 100;
   for (let v = lo; v <= hi; v += step) svg.append(node('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: 'var(--line)' }), node('text', { x: L - 6, y: y(v) + 4, 'text-anchor': 'end' }, v));
   const y0 = new Date(t0 * 1000).getUTCFullYear(), y1 = new Date(t1 * 1000).getUTCFullYear();
-  for (let yr = y0 + 1; yr <= y1; yr += W < 500 && y1 - y0 > 5 ? 2 : 1) { const t = Date.UTC(yr, 0, 1) / 1000; svg.append(node('text', { x: x(t), y: H - 6, 'text-anchor': 'middle' }, yr)); }
+  for (let yr = y0 + 1; yr <= y1; yr += W < 500 && y1 - y0 > 5 ? 2 : 1) { const t = Date.UTC(yr, 0, 1) / 1000; svg.append(node('text', { x: Math.min(x(t), W - R - 14), y: H - 6, 'text-anchor': 'middle' }, yr)); }
   const band = node('rect', { y: T, height: H - T - B, fill: 'var(--series)', 'fill-opacity': 0.1 });
   const place = (a, b) => { band.setAttribute('x', Math.min(a, b)); band.setAttribute('width', Math.max(2, Math.abs(b - a))); };
   const clamp = t => Math.min(t1, Math.max(t0, t));
@@ -521,8 +498,17 @@ document.querySelectorAll('[data-months]').forEach(b => b.onclick = () => { setR
 $('new').onclick = newGame; $('colour').onchange = newGame; $('elo').onchange = newGame;
 $('undo').onclick = takeBack;
 $('analyse').onclick = () => analyseGames().catch(e => { $('progress').textContent = 'Something went wrong: ' + e.message; });
-$('stop').onclick = () => { stopping = true; };
-$('file').onchange = async e => { const f = e.target.files[0]; if (f) { $('pgn').value = await f.text(); $('progress').textContent = `${splitPgn($('pgn').value).length} games loaded.`; } };
+$('stop').onclick = () => { stopping = true; workers.forEach(w => w.close()); };
+$('file').onchange = async e => { const f = e.target.files[0]; if (f) { loaded = await f.text(); $('pgn').value = ''; $('progress').textContent = `${splitPgn(loaded).length} games loaded. Tap Analyse.`; } };
+// Analysis can use all cores but one, so the computer stays usable; phones start with two to limit heat.
+const cores = navigator.hardwareConcurrency || 2;
+for (let n = 1; n <= cores; n++) $('cores').append(new Option(n, n));
+$('cores').value = Math.min(cores, +pref('chess-coach-cores') || (matchMedia('(pointer:coarse)').matches ? 2 : Math.max(1, cores - 1)));
+$('cores').onchange = () => pref('chess-coach-cores', $('cores').value);
+$('theme').value = pref('chess-coach-theme') || 'auto';
+$('theme').onchange = () => { pref('chess-coach-theme', $('theme').value); window.applyTheme(); };
+$('quality').value = pref('chess-coach-quality') || '300';
+$('quality').onchange = () => pref('chess-coach-quality', $('quality').value);
 draw();
 $('download').onclick = download;
 $('user').value = pref('chess-coach-name') || '';
@@ -544,9 +530,7 @@ addEventListener('beforeinstallprompt', e => {
 navigator.serviceWorker?.register('sw.js').catch(e => console.warn(e));
 (async () => {
   try {
-    map = await (await fetch('maia/policy.json')).json();
-    await Promise.all([engine.start(), netFor(+$('elo').value)]);
-    await loadRecords();
+    [engineName] = await Promise.all([live.call('start', { elo: +$('elo').value }), loadRecords()]);
     await newGame();
   } catch (e) { console.error(e); $('status').textContent = 'Could not start: ' + e.message; }
 })();
