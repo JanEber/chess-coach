@@ -17,6 +17,6 @@ const jobs = {
   analyse: async ({ elo, ...rest }, onMove) => analyseOne({ ...rest, onMove, elo, engine: await getEngine(), net: await getNet(elo), map: await getMap() }),
 };
 onmessage = async ({ data: { id, type, args } }) => {
-  try { postMessage({ id, result: await jobs[type](args, () => postMessage({ id, move: true })) }); }
+  try { postMessage({ id, result: await jobs[type](args, async () => postMessage({ id, move: true, restarts: (await engine)?.restarts })) }); }
   catch (e) { postMessage({ id, error: e.message || String(e) }); }
 };

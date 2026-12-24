@@ -6,22 +6,26 @@ export class Brain {
     this.worker.onmessage = ({ data }) => {
       const call = this.calls.get(data.id);
       if (!call) return;
-      if (data.move) return call.onMove?.();
+      if (data.move) { call.alive?.(); return call.onMove?.(data.restarts); }
+      clearTimeout(call.timer);
       this.calls.delete(data.id);
       data.error ? call.reject(new Error(data.error)) : call.resolve(data.result);
     };
     this.worker.onerror = e => this.close(e.message || 'the background worker stopped');
   }
-  call(type, args, onMove) {
+  // With idleMs, a worker that reports nothing for that long is shut down.
+  call(type, args, onMove, idleMs) {
     if (this.dead) return Promise.reject(new Error(this.dead));
     return new Promise((resolve, reject) => {
-      this.calls.set(++this.next, { resolve, reject, onMove });
+      const call = { resolve, reject, onMove };
+      if (idleMs) (call.alive = () => { clearTimeout(call.timer); call.timer = setTimeout(() => this.close('the engine went silent'), idleMs); })();
+      this.calls.set(++this.next, call);
       this.worker.postMessage({ id: this.next, type, args });
     });
   }
   close(reason = 'stopped') {
     this.dead = reason; this.worker.terminate();
-    for (const c of this.calls.values()) c.reject(new Error(reason));
+    for (const c of this.calls.values()) { clearTimeout(c.timer); c.reject(new Error(reason)); }
     this.calls.clear();
   }
 }

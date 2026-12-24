@@ -15,6 +15,7 @@ const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem(
 
 const live = new Brain();      // judges your moves and plays the bot
 const LIVE_MS = 800;
+const IDLE_MS = 60000;       // a game that reports no move for this long is stuck
 let engineName = 'Stockfish';
 let records = {};            // analysed games by id: {source, date, opening, result, mistakes:[...]}
 let game = new Chess(), history = [game.fen()], me = 'w', selected = null, busy = true, turnId = 0, record, practice = null;
@@ -245,31 +246,47 @@ async function analyseGames() {
   if (!total) return $('progress').textContent = 'These games are already analysed.';
   $('analyse').disabled = true; $('stop').hidden = false; stopping = false;
   const lanes = Math.min(+$('cores').value, total), job = { name, elo: coachElo(), movetime: movetime() };
-  let done = 0, failed = 0, moves = 0, problem = '', lock = null;
+  let done = 0, failed = 0, moves = 0, recovered = 0, problem = '', lock = null;
   const started = Date.now();
   const progress = () => {
     const left = done ? `, ${timeLeft((Date.now() - started) / 1000 / done * (total - done))} left` : '';
-    $('progress').textContent = `${done} of ${total} games analysed, ${moves} moves checked, ${lanes} at once${left}` + (problem ? `. Problem: ${problem}` : '');
+    $('progress').textContent = `${done} of ${total} games analysed, ${moves} moves checked, ${lanes} at once${left}` + (recovered ? `, engine restarted ${recovered}×` : '') + (problem ? `. Problem: ${problem}` : '');
   };
   $('progress').textContent = 'Starting the engines…';
   // Keep the screen on: a phone that sleeps stops the analysis.
   const keepAwake = () => document.visibilityState === 'visible' && navigator.wakeLock?.request('screen').then(l => { lock = l; }).catch(() => {});
   keepAwake(); document.addEventListener('visibilitychange', keepAwake);
-  try {
-    workers = Array.from({ length: lanes }, () => new Brain());
-    await Promise.all(workers.map(async brain => {
-      try { await brain.call('start', { elo: job.elo }); } catch (e) { problem = e.message; return progress(); }
+  // A lane whose worker goes silent gets a new one. The game it was on is tried once more at the end.
+  const retried = new Set();
+  const lane = async i => {
+    let brain = workers[i] = new Brain(), restarts = 0;
+    while (!stopping) {
+      try { await brain.call('start', { elo: job.elo }, null, 90000); } catch (e) { problem = e.message; return progress(); }
       progress();
-      while (queue.length && !stopping) {
+      while (queue.length && !stopping && !brain.dead) {
         const pgn = queue.shift();
-        try { await save(gameId(pgn), await brain.call('analyse', { pgn, ...job }, () => { moves++; if (!stopping) progress(); })); done++; }
-        catch (e) {
-          if (stopping || brain.dead) { queue.unshift(pgn); problem = e.message; return; }
-          console.warn(e); failed++; problem = e.message;
+        try {
+          const rec = await brain.call('analyse', { pgn, ...job }, n => {
+            moves++; recovered += (n || 0) - restarts; restarts = n || 0;
+            if (!stopping) progress();
+          }, IDLE_MS);
+          await save(gameId(pgn), rec); done++;
+        } catch (e) {
+          if (stopping) return;
+          console.warn(e); problem = e.message;
+          if (!brain.dead) failed++;
+          else if (retried.has(pgn)) failed++;
+          else { retried.add(pgn); queue.push(pgn); recovered++; }
         }
         progress();
       }
-    }));
+      if (!brain.dead || stopping) return;
+      brain = workers[i] = new Brain(); restarts = 0;
+    }
+  };
+  try {
+    workers = [];
+    await Promise.all(Array.from({ length: lanes }, (_, i) => lane(i)));
   } finally {
     workers.forEach(w => w.close()); workers = [];
     document.removeEventListener('visibilitychange', keepAwake); lock?.release();

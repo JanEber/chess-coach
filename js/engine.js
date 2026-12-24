@@ -13,13 +13,30 @@ export class Engine {
       w.postMessage('uci');
     });
   }
+  restarts = 0;
   // Returns [{cp, mate, pv}] best first, scored for the side to move.
+  // An engine that goes silent or crashes is replaced and asked again; if that fails too, the answer is empty.
   analyze(fen, opts = {}) {
-    const run = () => new Promise((resolve, reject) => {
-      const { movetime = 400, multipv = 1, searchmoves } = opts, lines = [];
-      // never wait forever for an engine that has crashed
-      const timer = setTimeout(() => reject(new Error('Stockfish stopped answering')), movetime + 30000);
-      this.worker.onerror = () => { clearTimeout(timer); reject(new Error('Stockfish crashed')); };
+    const attempt = async () => {
+      for (let tries = 0; tries < 2; tries++) {
+        try { return await this.search(fen, opts); }
+        catch (e) {
+          console.warn(e.message, fen);
+          this.worker.terminate(); this.restarts++;
+          await this.start();
+        }
+      }
+      return [];
+    };
+    const p = (this.queue || Promise.resolve()).then(attempt);
+    this.queue = p.catch(() => {});
+    return p;
+  }
+  search(fen, { movetime = 400, multipv = 1, searchmoves }) {
+    return new Promise((resolve, reject) => {
+      const lines = [];
+      const timer = setTimeout(() => reject(new Error('Stockfish stopped answering')), movetime + 10000);
+      this.worker.onerror = e => { e.preventDefault(); clearTimeout(timer); reject(new Error('Stockfish crashed')); };
       this.worker.onmessage = e => {
         const s = String(e.data);
         if (s.startsWith('bestmove')) { clearTimeout(timer); return resolve(lines.filter(Boolean)); }
@@ -30,8 +47,5 @@ export class Engine {
       this.worker.postMessage('position fen ' + fen);
       this.worker.postMessage('go movetime ' + movetime + (searchmoves ? ' searchmoves ' + searchmoves.join(' ') : ''));
     });
-    const p = (this.queue || Promise.resolve()).then(run);
-    this.queue = p.catch(() => {});
-    return p;
   }
 }
