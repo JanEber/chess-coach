@@ -245,26 +245,27 @@ async function analyseGames() {
   if (!total) return $('progress').textContent = 'These games are already analysed.';
   $('analyse').disabled = true; $('stop').hidden = false; stopping = false;
   const lanes = Math.min(+$('cores').value, total), job = { name, elo: coachElo(), movetime: movetime() };
-  let done = 0, failed = 0, problem = '', lock = null;
+  let done = 0, failed = 0, moves = 0, problem = '', lock = null;
   const started = Date.now();
   const progress = () => {
     const left = done ? `, ${timeLeft((Date.now() - started) / 1000 / done * (total - done))} left` : '';
-    $('progress').textContent = `${done} of ${total} games analysed, ${lanes} at once${left}`;
+    $('progress').textContent = `${done} of ${total} games analysed, ${moves} moves checked, ${lanes} at once${left}` + (problem ? `. Problem: ${problem}` : '');
   };
-  progress();
+  $('progress').textContent = 'Starting the engines…';
   // Keep the screen on: a phone that sleeps stops the analysis.
   const keepAwake = () => document.visibilityState === 'visible' && navigator.wakeLock?.request('screen').then(l => { lock = l; }).catch(() => {});
   keepAwake(); document.addEventListener('visibilitychange', keepAwake);
   try {
     workers = Array.from({ length: lanes }, () => new Brain());
     await Promise.all(workers.map(async brain => {
-      try { await brain.call('start', { elo: job.elo }); } catch (e) { problem = e.message; return; }
+      try { await brain.call('start', { elo: job.elo }); } catch (e) { problem = e.message; return progress(); }
+      progress();
       while (queue.length && !stopping) {
         const pgn = queue.shift();
-        try { await save(gameId(pgn), await brain.call('analyse', { pgn, ...job })); done++; }
+        try { await save(gameId(pgn), await brain.call('analyse', { pgn, ...job }, () => { moves++; if (!stopping) progress(); })); done++; }
         catch (e) {
           if (stopping || brain.dead) { queue.unshift(pgn); problem = e.message; return; }
-          console.warn(e); failed++;
+          console.warn(e); failed++; problem = e.message;
         }
         progress();
       }

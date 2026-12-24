@@ -14,9 +14,9 @@ const jobs = {
   start: async ({ elo }) => (await Promise.all([getEngine(), getNet(elo), getMap()]))[0].name,
   predict: async ({ elo, history }) => predict(await getNet(elo), await getMap(), history),
   judge: async ({ elo, ...rest }) => judge({ ...rest, elo, engine: await getEngine(), net: await getNet(elo), map: await getMap() }),
-  analyse: async ({ elo, ...rest }) => analyseOne({ ...rest, elo, engine: await getEngine(), net: await getNet(elo), map: await getMap() }),
+  analyse: async ({ elo, ...rest }, onMove) => analyseOne({ ...rest, onMove, elo, engine: await getEngine(), net: await getNet(elo), map: await getMap() }),
 };
 onmessage = async ({ data: { id, type, args } }) => {
-  try { postMessage({ id, result: await jobs[type](args) }); }
+  try { postMessage({ id, result: await jobs[type](args, () => postMessage({ id, move: true })) }); }
   catch (e) { postMessage({ id, error: e.message || String(e) }); }
 };

@@ -5,7 +5,7 @@ import { header, kindOf } from './pgn.js';
 
 export const toMistake = r => ({ winning: r.winning, fen: r.fen, san: r.san, label: r.label, loss: +r.loss.toFixed(3), phase: r.phase, tags: r.tags, best: r.suggest.san, punish: r.punish.join(' '), line: r.suggest.line.join(' ') });
 
-export async function analyseOne({ pgn, name, engine, net, map, elo, movetime }) {
+export async function analyseOne({ pgn, name, engine, net, map, elo, movetime, onMove }) {
   const g = new Chess(); g.loadPgn(pgn);
   const clocks = {};
   for (const c of g.getComments()) { const m = c.comment.match(/%clk (\d+):(\d+):([\d.]+)/); if (m) clocks[c.fen] = +m[1] * 3600 + +m[2] * 60 + +m[3]; }
@@ -22,6 +22,7 @@ export async function analyseOne({ pgn, name, engine, net, map, elo, movetime })
     const r = await judge({ engine, net, map, history: fens.slice(0, i + 1), uci: uciOf(moves[i]), elo, movetime });
     if (!r) continue;
     rec.checked++;
+    onMove?.();
     if (r.label && r.label !== 'inaccuracy') {
       const m = toMistake(r), clock = clocks[moves[i].after];
       m.lowClock = clock !== undefined && base > 0 && clock < Math.max(10, base * 0.1);

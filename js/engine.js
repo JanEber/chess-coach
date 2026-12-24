@@ -15,11 +15,14 @@ export class Engine {
   }
   // Returns [{cp, mate, pv}] best first, scored for the side to move.
   analyze(fen, opts = {}) {
-    const run = () => new Promise(resolve => {
+    const run = () => new Promise((resolve, reject) => {
       const { movetime = 400, multipv = 1, searchmoves } = opts, lines = [];
+      // never wait forever for an engine that has crashed
+      const timer = setTimeout(() => reject(new Error('Stockfish stopped answering')), movetime + 30000);
+      this.worker.onerror = () => { clearTimeout(timer); reject(new Error('Stockfish crashed')); };
       this.worker.onmessage = e => {
         const s = String(e.data);
-        if (s.startsWith('bestmove')) return resolve(lines.filter(Boolean));
+        if (s.startsWith('bestmove')) { clearTimeout(timer); return resolve(lines.filter(Boolean)); }
         const m = s.match(/^info .*?multipv (\d+) score (cp|mate) (-?\d+)(?! (?:lower|upper)bound).*? pv (.+)$/);
         if (m) lines[m[1] - 1] = { [m[2]]: +m[3], pv: m[4].split(' ') };
       };
